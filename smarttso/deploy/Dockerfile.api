@@ -1,0 +1,73 @@
+# =============================================================================
+# Dockerfile pour l'API SmartTSO
+# Multi-stage build pour image légère et sécurisée
+# =============================================================================
+
+# Stage 1 — Builder
+FROM python:3.10-slim AS builder
+
+ENV PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PIP_NO_CACHE_DIR=1 \
+    PIP_DISABLE_PIP_VERSION_CHECK=1
+
+WORKDIR /build
+
+# Outils de compilation pour certains packages
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    build-essential \
+    && rm -rf /var/lib/apt/lists/*
+
+# Copier les fichiers de dépendances
+COPY pyproject.toml ./
+
+# Installer les dépendances dans un venv
+RUN python -m venv /opt/venv
+ENV PATH="/opt/venv/bin:$PATH"
+RUN pip install --upgrade pip && \
+    pip install -e .
+
+# =============================================================================
+# Stage 2 — Production
+FROM python:3.10-slim
+
+ENV PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PATH="/opt/venv/bin:$PATH"
+
+# Outils runtime
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    curl \
+    && rm -rf /var/lib/apt/lists/*
+
+# Copier le venv depuis le builder
+COPY --from=builder /opt/venv /opt/venv
+
+# User non-root pour sécurité
+RUN groupadd -r smarttso && useradd -r -g smarttso smarttso
+
+WORKDIR /app
+
+# Copier le code source
+COPY --chown=smarttso:smarttso src/ ./src/
+COPY --chown=smarttso:smarttso conf/ ./conf/
+COPY --chown=smarttso:smarttso scripts/ ./scripts/
+
+# Créer dossiers nécessaires
+RUN mkdir -p /app/data /app/models /app/logs && \
+    chown -R smarttso:smarttso /app
+
+USER smarttso
+
+EXPOSE 8000
+
+# Health check
+HEALTHCHECK --interval=30s --timeout=10s --start-period=40s --retries=3 \
+    CMD curl -f http://localhost:8000/health || exit 1
+
+# Lancement
+CMD ["uvicorn", "smarttso.api.app:app", \
+     "--host", "0.0.0.0", \
+     "--port", "8000", \
+     "--workers", "4", \
+     "--log-config", "conf/logging.yaml"]
